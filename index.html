@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Validate inventory CSV records in your browser.">
+<title>Stock Check — Inventory QA</title>
+<style>
+:root{color-scheme:light;--ink:#183730;--paper:#f3f5ef;--muted:#42564e;--line:#cbd5c8;--green:#146244}
+*{box-sizing:border-box}
+body{margin:0;font:1rem/1.55 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+main{width:min(1080px,calc(100% - 32px));margin:auto;padding:32px 0 56px}
+header{padding:clamp(24px,6vw,64px);background:#113a30;color:#faffef;border-radius:24px}
+header p{max-width:47ch;color:#d7eddf;margin:10px 0 0}
+h1,h2,p{margin:0}h1{font-size:clamp(2.65rem,8vw,5rem);line-height:1.02;letter-spacing:-.067em}h2{font-size:1.4rem}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:20px}
+.panel{min-width:0;border:1px solid var(--line);border-radius:20px;padding:24px;background:#fff}
+label{display:block;margin-top:16px;font-weight:700}.hint{color:var(--muted);margin-top:7px}
+textarea{display:block;width:100%;min-height:195px;margin:10px 0 16px;padding:12px;font:.9rem/1.5 ui-monospace,monospace;border:1px solid var(--line);border-radius:10px;resize:vertical}
+.actions{display:flex;gap:8px;flex-wrap:wrap}button{font:inherit;font-weight:690;padding:9px 15px;border-radius:9px;border:1px solid var(--line);color:var(--ink);background:#f2f6ef;cursor:pointer}
+button[type=submit]{background:var(--green);color:white;border-color:var(--green)}
+button:focus-visible,textarea:focus-visible{outline:3px solid #538d32;outline-offset:3px}
+#summary{margin:12px 0;font-weight:700}#summary.error{color:#9b3023}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:.91rem;text-align:left}th,td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+@media(max-width:780px){.grid{grid-template-columns:1fr}main{padding-top:16px}.panel{padding:18px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Stock Check</h1><p>Paste an inventory CSV to catch repeated records, missing fields and invalid quantities before importing it.</p></header>
+<div class="grid">
+<section class="panel"><h2>Inventory CSV</h2><form id="checker"><label for="csv">Paste your records</label><p class="hint" id="columns">Required columns: SKU, warehouse, batch and quantity.</p><textarea id="csv" aria-describedby="columns" spellcheck="false" placeholder="sku,warehouse,batch,quantity"></textarea><div class="actions"><button type="submit">Check records</button><button id="sample" type="button">Load sample</button></div></form></section>
+<section class="panel"><h2>Validation report</h2><p class="hint">Checks run in this browser. Different batches are kept separate.</p><p id="summary" role="status">Add records to get started.</p><div class="table-wrap"><table id="report" hidden><thead><tr><th>Record</th><th>SKU / warehouse / batch</th><th>Review</th></tr></thead><tbody></tbody></table></div></section>
+</div>
+</main>
+<script type="module">
+function inspect(input) {
+  const rows = [];
+  let row = [], field = "", quoted = false;
+  const csv = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n") + "\n";
+  for (let i = 0; i < csv.length; i++) {
+    const c = csv[i];
+    if (c === '"') {
+      if (quoted && csv[i + 1] === '"') { field += '"'; i++; }
+      else quoted = !quoted;
+    } else if (c === "," && !quoted) {
+      row.push(field.trim()); field = "";
+    } else if (c === "\n" && !quoted) {
+      row.push(field.trim());
+      if (row.length > 1 || row.some(Boolean)) rows.push(row);
+      row = []; field = "";
+    } else field += c;
+  }
+  if (quoted) throw Error("A quoted value is missing its closing quotation mark.");
+  const headers = (rows.shift() || []).map(value => value.toLowerCase());
+  const required = ["sku", "warehouse", "batch", "quantity"];
+  const [sku, warehouse, batch, quantity] = required.map(name => headers.indexOf(name));
+  if (required.some(name => !headers.includes(name))) throw Error("Include the columns sku, warehouse, batch and quantity.");
+  if (new Set(headers).size !== headers.length) throw Error("Column headers must be unique.");
+  if (!rows.length) throw Error("Add at least one inventory record below the header.");
+  const counts = new Map();
+  const checks = rows.map((record, index) => {
+    const key = record[sku] && record[warehouse] && record[batch]
+      ? JSON.stringify([record[sku], record[warehouse], record[batch]]) : "";
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    const issues = [];
+    if (record.length !== headers.length) issues.push("Wrong number of columns");
+    if (!record[sku] || !record[warehouse] || !record[batch]) issues.push("Missing SKU, warehouse or batch");
+    if (!/^\d+$/.test(record[quantity] || "") || !Number.isSafeInteger(Number(record[quantity]))) issues.push("Quantity must be a non-negative whole number");
+    return { number: index + 1, key, values: [record[sku], record[warehouse], record[batch], record[quantity]], issues };
+  });
+  for (const record of checks) if (counts.get(record.key) > 1) record.issues.push("Repeated SKU, warehouse and batch");
+  return checks;
+}
+
+const csv = document.querySelector('#csv');
+const summary = document.querySelector('#summary');
+const report = document.querySelector('#report');
+const body = report.tBodies[0];
+document.querySelector('#sample').addEventListener('click', () => {
+  csv.value = 'sku,warehouse,batch,quantity\nA-104,North,B01,23\nA-104,North,B02,12\nA-104,North,B01,23\nB-015,South,B10,-2\nC-027,"Central, East",B03,8\nD-003,,B11,4';
+  csv.focus();
+});
+document.querySelector('#checker').addEventListener('submit', event => {
+  event.preventDefault();
+  body.replaceChildren();
+  report.hidden = true;
+  summary.className = '';
+  try {
+    const records = inspect(csv.value);
+    const flagged = records.filter(record => record.issues.length);
+    summary.textContent = flagged.length + ' of ' + records.length + ' records need review.';
+    for (const record of flagged) {
+      const row = body.insertRow();
+      row.insertCell().textContent = record.number;
+      row.insertCell().textContent = record.values.slice(0, 3).map(value => value || '(missing)').join(' / ');
+      row.insertCell().textContent = record.issues.join('. ');
+    }
+    report.hidden = !flagged.length;
+  } catch (error) {
+    summary.textContent = error.message;
+    summary.className = 'error';
+  }
+});
+</script>
+</body>
+</html>
